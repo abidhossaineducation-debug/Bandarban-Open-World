@@ -76,7 +76,7 @@ func _drive(world: Node) -> void:
 		await physics_frame
 	var end: Vector3 = vehicle.global_position
 	print("DRIVE start=", start, " end=", end, " moved=", start.distance_to(end), " y=", end.y)
-	print("DRIVE speed_var=", vehicle.current_speed, " velocity=", vehicle.velocity)
+	print("DRIVE speed_var=", vehicle.current_speed, " linear_velocity=", vehicle.linear_velocity)
 
 
 func _report_shape(label: String, body: StaticBody3D) -> void:
