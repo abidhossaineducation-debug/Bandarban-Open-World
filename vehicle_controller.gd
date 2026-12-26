@@ -57,6 +57,12 @@ func _ready() -> void:
 	center_of_mass = Vector3(0.0, 0.55, 0.05)
 	collision_layer = 2
 	collision_mask = 1
+	call_deferred("_ensure_physics_initialized")
+
+
+func _ensure_physics_initialized() -> void:
+	if not _ready_for_forces:
+		bind_body(null)
 
 
 func capture_spawn_transform() -> void:
@@ -76,8 +82,18 @@ func reset_vehicle() -> void:
 
 
 func bind_body(model: Node3D) -> void:
+	_mounts.clear()
+	_front.clear()
+	_driven.clear()
+	_steer_pivots.clear()
+	_spin_pivots.clear()
+	_spin_angle.clear()
+	_compression.clear()
+
 	var grouped: Dictionary = {}
-	_collect_wheel_parts(model, grouped)
+	if model != null:
+		_collect_wheel_parts(model, grouped)
+
 	for key in WHEEL_KEYS:
 		if not grouped.has(key):
 			continue
@@ -88,17 +104,19 @@ func bind_body(model: Node3D) -> void:
 		for part in parts:
 			if part is MeshInstance3D and str(part.name).begins_with("Tire "):
 				var mesh_node := part as MeshInstance3D
-				if mesh_node.mesh:
+				if mesh_node.mesh != null:
 					var bounds: AABB = mesh_node.global_transform * mesh_node.mesh.get_aabb()
 					center += bounds.get_center()
 					radius = maxf(bounds.size.x, maxf(bounds.size.y, bounds.size.z)) * 0.5
 					counted += 1
 		if counted == 0:
 			for part in parts:
-				center += (part as Node3D).global_position
-				counted += 1
+				if part is Node3D:
+					center += (part as Node3D).global_position
+					counted += 1
 		if counted == 0:
 			continue
+
 		center /= float(counted)
 		var local_center := to_local(center)
 		var steer_pivot := Node3D.new()
@@ -109,9 +127,10 @@ func bind_body(model: Node3D) -> void:
 		spin_pivot.name = "Spin"
 		steer_pivot.add_child(spin_pivot)
 		for part in parts:
-			(part as Node3D).reparent(spin_pivot, true)
-		var mount := local_center + Vector3.UP * SUSPENSION_REST
-		_mounts.append(mount)
+			if part is Node3D:
+				(part as Node3D).reparent(spin_pivot, true)
+
+		_mounts.append(local_center + Vector3.UP * SUSPENSION_REST)
 		_front.append(local_center.z < 0.0)
 		_driven.append(local_center.z >= 0.0)
 		_steer_pivots.append(steer_pivot)
@@ -119,14 +138,19 @@ func bind_body(model: Node3D) -> void:
 		_spin_angle.append(0.0)
 		_compression.append(0.0)
 		wheel_radius = radius
-	_steering_wheel = _find_named(model, "Steering wheel")
+
+	_steering_wheel = _find_named(model, "Steering wheel") if model != null else null
 	if _steering_wheel != null:
 		if _steering_wheel.position.x < -0.05:
 			_steering_wheel.position.x = -_steering_wheel.position.x
 		_steering_wheel_rest = _steering_wheel.transform.basis
-	_build_chassis_shape(model)
+
+	# main.gd supplies a chassis collider. Build one from the model only when none exists.
+	if model != null and get_node_or_null("VehicleCollision") == null and get_node_or_null("Chassis") == null:
+		_build_chassis_shape(model)
 	if _mounts.is_empty():
 		_install_fallback_wheels()
+
 	center_of_mass = Vector3(0.0, wheel_radius + 0.28, 0.0)
 	_ready_for_forces = true
 
@@ -173,7 +197,7 @@ func _physics_process(delta: float) -> void:
 	steer_angle = move_toward(steer_angle, target, deg_to_rad(70.0) * delta)
 	_shift_wait = maxf(0.0, _shift_wait - delta)
 	_update_wheel_visuals(delta)
-	if global_position.y < -30.0:
+	if global_position.y < -100.0:
 		reset_vehicle()
 
 
@@ -193,7 +217,9 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	var step := state.step
 	var basis := state.transform.basis
 	var up := basis.y.normalized()
-	current_speed = -state.linear_velocity.dot(basis.z.normalized())
+	var ground_forward := (-basis.z).slide(Vector3.UP)
+	var ground_velocity := state.linear_velocity.slide(Vector3.UP)
+	current_speed = ground_velocity.dot(ground_forward.normalized()) if ground_forward.length_squared() > 0.0001 else 0.0
 	_update_gearbox(step)
 
 	var space := state.get_space_state()
@@ -213,7 +239,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		var origin: Vector3 = state.transform * mount
 		var query := PhysicsRayQueryParameters3D.create(origin, origin - up * ray_length)
 		query.collision_mask = 1
-		query.exclude = [self]
+		query.exclude = [get_rid()]
 		var hit: Dictionary = space.intersect_ray(query)
 		if hit.is_empty():
 			_compression[i] = 0.0
